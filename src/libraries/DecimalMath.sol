@@ -47,9 +47,10 @@ library DecimalMath {
      */
     function sqrt(uint256 x) internal pure returns (uint256) {
         if (x == 0) return 0;
+        if (x == UNIT) return UNIT;
         
-        // Initial guess: use built-in sqrt for the integer part
-        uint256 z = (sqrt(x / UNIT) + 1) * UNIT;
+        // Initial guess using Babylonian method
+        uint256 z = x;
         
         // Newton's method: z_n+1 = (z_n + x/z_n) / 2
         uint256 lastZ;

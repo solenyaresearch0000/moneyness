@@ -147,6 +147,3 @@ MIT License - see [LICENSE](LICENSE) file for details.
 
 This software is for educational purposes. Not intended for production use without audits and testing. Users assume all risks.
 
-## Acknowledgments
-
-Presented by Vithuran K for SpurHacks 2025.

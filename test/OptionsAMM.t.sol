@@ -73,23 +73,23 @@ contract OptionsAMMTest is Test {
         assertEq(totalUsdc, 2500e6);
         vm.stopPrank();
         
-        // Leo buys a call at 2500 strike
+        // Leo buys a call at 2500 strike (converted to 18 decimals)
         vm.startPrank(leo);
-        (uint256 callPremium,) = amm.getQuote(2500e6, 1 ether, true);
+        (uint256 callPremium,) = amm.getQuote(2500e18, 1 ether, true);
         console.log("Call premium (in ETH):", callPremium);
         console.log("Call premium (in USD):", (callPremium * 2500) / 1e18);
         
-        uint256 callTokenId = amm.buyOption{value: callPremium}(2500e6, 1 ether, true, callPremium);
+        uint256 callTokenId = amm.buyOption{value: callPremium}(2500e18, 1 ether, true, callPremium);
         assertEq(amm.ownerOf(callTokenId), leo);
         vm.stopPrank();
         
-        // John buys a put at 2500 strike
+        // John buys a put at 2500 strike (converted to 18 decimals)
         vm.startPrank(john);
-        (uint256 putPremium,) = amm.getQuote(2500e6, 1 ether, false);
+        (uint256 putPremium,) = amm.getQuote(2500e18, 1 ether, false);
         console.log("Put premium (in ETH):", putPremium);
         console.log("Put premium (in USD):", (putPremium * 2500) / 1e18);
         
-        uint256 putTokenId = amm.buyOption{value: putPremium}(2500e6, 1 ether, false, putPremium);
+        uint256 putTokenId = amm.buyOption{value: putPremium}(2500e18, 1 ether, false, putPremium);
         assertEq(amm.ownerOf(putTokenId), john);
         vm.stopPrank();
         
@@ -138,8 +138,8 @@ contract OptionsAMMTest is Test {
         
         // Leo buys call at 2300 strike (ITM if price stays at 2500)
         vm.startPrank(leo);
-        (uint256 premium,) = amm.getQuote(2300e6, 1 ether, true);
-        uint256 tokenId = amm.buyOption{value: premium}(2300e6, 1 ether, true, premium);
+        (uint256 premium,) = amm.getQuote(2300e18, 1 ether, true);
+        uint256 tokenId = amm.buyOption{value: premium}(2300e18, 1 ether, true, premium);
         
         // Fast forward and exercise
         vm.warp(amm.EXPIRY() + 1);
@@ -149,7 +149,7 @@ contract OptionsAMMTest is Test {
         uint256 balAfter = leo.balance;
         
         // Leo should receive (2500-2300)/2500 = 0.08 ETH
-        uint256 expectedPayout = (200e6 * 1e18) / 2500e6; // 0.08 ETH
+        uint256 expectedPayout = (200e18 * 1e18) / 2500e18; // 0.08 ETH
         assertEq(balAfter - balBefore, expectedPayout);
         vm.stopPrank();
     }
@@ -163,8 +163,8 @@ contract OptionsAMMTest is Test {
         
         // John buys put at 2700 strike (ITM if price stays at 2500)
         vm.startPrank(john);
-        (uint256 premium,) = amm.getQuote(2700e6, 1 ether, false);
-        uint256 tokenId = amm.buyOption{value: premium}(2700e6, 1 ether, false, premium);
+        (uint256 premium,) = amm.getQuote(2700e18, 1 ether, false);
+        uint256 tokenId = amm.buyOption{value: premium}(2700e18, 1 ether, false, premium);
         
         // Fast forward and exercise
         vm.warp(amm.EXPIRY() + 1);

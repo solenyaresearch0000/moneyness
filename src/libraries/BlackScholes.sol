@@ -61,12 +61,16 @@ library BlackScholes {
             // Call: S * N(d1) - K * N(d2)
             uint256 nd1 = cumulativeNormalDistribution(d1);
             uint256 nd2 = cumulativeNormalDistribution(d2);
-            return spot.multiplyDecimal(nd1) - strike.multiplyDecimal(nd2);
+            uint256 spotValue = spot.multiplyDecimal(nd1);
+            uint256 strikeValue = strike.multiplyDecimal(nd2);
+            return spotValue > strikeValue ? spotValue - strikeValue : 0;
         } else {
             // Put: K * N(-d2) - S * N(-d1)
             uint256 nNegD1 = cumulativeNormalDistribution(-d1);
             uint256 nNegD2 = cumulativeNormalDistribution(-d2);
-            return strike.multiplyDecimal(nNegD2) - spot.multiplyDecimal(nNegD1);
+            uint256 strikeValue = strike.multiplyDecimal(nNegD2);
+            uint256 spotValue = spot.multiplyDecimal(nNegD1);
+            return strikeValue > spotValue ? strikeValue - spotValue : 0;
         }
     }
 
@@ -119,9 +123,10 @@ library BlackScholes {
      */
     function sqrt(uint256 x) internal pure returns (uint256) {
         if (x == 0) return 0;
+        if (x == UNIT) return UNIT;
         
-        // Initial guess: use built-in sqrt for the integer part
-        uint256 z = (sqrt(x / UNIT) + 1) * UNIT;
+        // Initial guess using Babylonian method
+        uint256 z = x;
         
         // Newton's method: z_n+1 = (z_n + x/z_n) / 2
         uint256 lastZ;

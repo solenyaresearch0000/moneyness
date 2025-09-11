@@ -169,17 +169,38 @@ library BlackScholes {
         uint256 a4 = 1453152027;
         uint256 a5 = 1061405429;
         
-        // Calculate the approximation
-        uint256 erf = UNIT - (a1.multiplyDecimal(t) - a2.multiplyDecimal(t2) + 
-                              a3.multiplyDecimal(t3) - a4.multiplyDecimal(t4) + 
-                              a5.multiplyDecimal(t5)).multiplyDecimal(exp(absX.multiplyDecimal(absX)));
+        // Calculate the approximation safely to avoid underflow
+        uint256 term1 = a1.multiplyDecimal(t);
+        uint256 term2 = a2.multiplyDecimal(t2);
+        uint256 term3 = a3.multiplyDecimal(t3);
+        uint256 term4 = a4.multiplyDecimal(t4);
+        uint256 term5 = a5.multiplyDecimal(t5);
+        
+        // Calculate: term1 - term2 + term3 - term4 + term5
+        uint256 polynomial;
+        if (term1 >= term2) {
+            polynomial = term1 - term2;
+        } else {
+            polynomial = 0;
+        }
+        polynomial += term3;
+        if (polynomial >= term4) {
+            polynomial -= term4;
+        } else {
+            polynomial = 0;
+        }
+        polynomial += term5;
+        
+        uint256 expTerm = exp(absX.multiplyDecimal(absX));
+        uint256 approxTerm = polynomial.multiplyDecimal(expTerm);
+        uint256 erf = UNIT > approxTerm ? UNIT - approxTerm : 0;
         
         // Convert to CDF
         uint256 result = (UNIT + erf) / 2;
         
-        // If x is negative, return 1 - result
+        // If x is negative, return 1 - result (safely)
         if (x < 0) {
-            result = UNIT - result;
+            result = UNIT > result ? UNIT - result : 0;
         }
         
         return result;

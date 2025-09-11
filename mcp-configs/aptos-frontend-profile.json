@@ -1,0 +1,37 @@
+{
+  "mcpServers": {
+    // === CORE TOOLS ===
+    "context7": {
+      "command": "npx",
+      "args": ["context7-mcp"],
+      "description": "Up-to-date documentation and code examples for libraries"
+    },
+    "memory-keeper": {
+      "command": "npx",
+      "args": ["mcp-memory-keeper"],
+      "description": "Context management and session tracking"
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["@modelcontextprotocol/server-playwright"],
+      "description": "Cross-browser automation and testing"
+    },
+    "github": {
+      "command": "npx",
+      "args": ["@modelcontextprotocol/server-github"],
+      "description": "GitHub repository interaction"
+    },
+
+    // === WEB3 & APTOS ===
+    "web3-strangelove": {
+      "command": "npx",
+      "args": ["@strangelove-ventures/web3-mcp"],
+      "description": "Multi-chain Web3 support (Solana, Ethereum, THORChain, etc)"
+    },
+    "aptos-npm-mcp": {
+      "command": "npx",
+      "args": ["@aptos-labs/aptos-npm-mcp"],
+      "description": "Aptos NPM package management"
+    }
+  }
+}

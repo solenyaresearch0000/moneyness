@@ -52,10 +52,10 @@ contract OptionsAMMTest is Test {
         usdc = new MockUSDC();
         amm = new OptionsAMM(address(usdc));
         
-        // Fund accounts
+        // Fund accounts (increased funding for testing)
         vm.deal(alan, 10 ether);
-        vm.deal(leo, 1 ether);
-        vm.deal(john, 1 ether);
+        vm.deal(leo, 5 ether); // Increased for high premium
+        vm.deal(john, 5 ether); // Increased for high premium
         
         usdc.mint(alan, 25000e6);  // 25,000 USDC
         usdc.mint(leo, 1000e6);

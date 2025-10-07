@@ -3,6 +3,8 @@ pragma solidity ^0.8.19;
 
 import "@openzeppelin/token/ERC721/ERC721.sol";
 import "@openzeppelin/security/ReentrancyGuard.sol";
+import "@openzeppelin/access/Ownable.sol";
+import "@openzeppelin/security/Pausable.sol";
 import "./interfaces/IERC20.sol";
 import "./libraries/DecimalMath.sol";
 import "./libraries/SignedDecimalMath.sol";
@@ -13,7 +15,7 @@ import "./libraries/SVIPricing.sol";
  * @notice Automated Market Maker for ETH options with SVI-based pricing
  * @dev LPs provide ETH and USDC to write options (short straddle strategy)
  */
-contract OptionsAMM is ERC721, ReentrancyGuard {
+contract OptionsAMM is ERC721, ReentrancyGuard, Ownable, Pausable {
     using DecimalMath for uint256;
     using SignedDecimalMath for int256;
 
@@ -21,16 +23,16 @@ contract OptionsAMM is ERC721, ReentrancyGuard {
     IERC20 public immutable USDC;
     uint256 public constant USDC_DECIMALS = 1e6;
     uint256 public constant ETH_PRICE = 2500e18; // $2500 with 18 decimals
-    uint256 public constant EXPIRY = 1721865600; // July 25, 2024
+    uint256 public immutable EXPIRY; // Set at deployment
 
-    // SVI Parameters (calibrated from market data)
+    // SVI Parameters (recalibrated for realistic pricing)
     SVIPricing.SVIParams public sviParams =
         SVIPricing.SVIParams({
-            a: 48e15, // 0.048 - Base variance (69% IV squared * time)
-            b: 150e15, // 0.15 - Variance scale
+            a: 5e15, // 0.005 - Reduced base variance 
+            b: 20e15, // 0.02 - Reduced variance scale
             rho: -300e15, // -0.3 - Negative skew for crypto
             m: 0, // 0 - Centered at ATM
-            sigma: 200e15 // 0.2 - Smile curvature
+            sigma: 100e15 // 0.1 - Reduced smile curvature
         });
 
     // Pool state
@@ -93,55 +95,10 @@ contract OptionsAMM is ERC721, ReentrancyGuard {
 
     constructor(address _usdc) ERC721("ETH Options AMM", "ETHOPTS") {
         USDC = IERC20(_usdc);
+        EXPIRY = block.timestamp + 30 days; // 30 days from deployment
+        _transferOwnership(msg.sender);
     }
 
-    /**
-     * @notice Add liquidity to the pool (short straddle strategy)
-     * @param usdcAmount Amount of USDC to deposit
-     * @dev Must maintain ETH:USDC ratio based on current ETH price
-     */
-    function addLiquidity(uint256 usdcAmount) external payable nonReentrant {
-        require(msg.value > 0 && usdcAmount > 0, "Zero amounts");
-
-        // Convert USDC to 18 decimals for calculations
-        uint256 usdcAmount18 = usdcAmount * 1e12;
-
-        // Check ratio: msg.value * ETH_PRICE should approximately equal usdcAmount18
-        uint256 ethValueInUsd = msg.value.multiplyDecimal(ETH_PRICE);
-        require(
-            ethValueInUsd >= usdcAmount18.multiplyDecimal(99e16) && // 99%
-                ethValueInUsd <= usdcAmount18.multiplyDecimal(101e16), // 101%
-            "Invalid ratio"
-        );
-
-        // Transfer USDC
-        USDC.transferFrom(msg.sender, address(this), usdcAmount);
-
-        // Calculate shares
-        uint256 shares;
-        if (pool.totalShares == 0) {
-            // Initial deposit: shares = geometric mean of deposits
-            shares = DecimalMath.sqrt(msg.value.multiplyDecimal(usdcAmount18));
-        } else {
-            // Subsequent deposits: proportional to total value
-            uint256 totalValueBefore = _getPoolValue();
-            shares = (msg.value.multiplyDecimal(ETH_PRICE) + usdcAmount18)
-                .multiplyDecimal(pool.totalShares)
-                .divideDecimal(totalValueBefore);
-        }
-
-        // Update state
-        pool.totalEth += msg.value;
-        pool.totalUsdc += usdcAmount;
-        pool.totalShares += shares;
-
-        lpPositions[msg.sender].shares += shares;
-        lpPositions[msg.sender].initialEth += msg.value;
-        lpPositions[msg.sender].initialUsdc += usdcAmount;
-        lpPositions[msg.sender].depositTimestamp = block.timestamp;
-
-        emit LiquidityAdded(msg.sender, msg.value, usdcAmount, shares);
-    }
 
     /**
      * @notice Remove liquidity from the pool
@@ -179,102 +136,6 @@ contract OptionsAMM is ERC721, ReentrancyGuard {
         emit LiquidityRemoved(msg.sender, ethAmount, usdcAmount, shares);
     }
 
-    /**
-     * @notice Buy an option (call or put)
-     * @param strike Strike price in USD (18 decimals)
-     * @param amount Size in ETH terms (18 decimals)
-     * @param isCall True for call, false for put
-     * @param maxPremium Maximum premium willing to pay (slippage protection)
-     */
-    function buyOption(
-        uint256 strike,
-        uint256 amount,
-        bool isCall,
-        uint256 maxPremium
-    ) external payable nonReentrant returns (uint256 tokenId) {
-        require(block.timestamp < EXPIRY, "Expired");
-        require(strike > 0 && amount > 0, "Invalid params");
-        require(amount >= 0.001e18, "Minimum 0.001 ETH");
-
-        // Calculate base premium using SVI model
-        uint256 basePremium = SVIPricing.calculatePremium(
-            ETH_PRICE,
-            strike,
-            EXPIRY,
-            sviParams,
-            isCall,
-            amount
-        );
-
-        // Calculate dynamic spread
-        uint256 spread = SVIPricing.calculateDynamicSpread(
-            _getPoolValue(),
-            _getAvailableValue(),
-            netExposureByStrike[strike]
-        );
-
-        // Total premium with spread
-        uint256 totalPremium = basePremium.multiplyDecimal(
-            DecimalMath.UNIT + spread
-        );
-        require(totalPremium <= maxPremium, "Exceeds max premium");
-        require(msg.value >= totalPremium, "Insufficient payment");
-
-        // Calculate and lock collateral
-        uint256 collateralNeeded;
-        if (isCall) {
-            // Calls need ETH collateral
-            collateralNeeded = amount;
-            require(
-                pool.totalEth - pool.lockedEth >= collateralNeeded,
-                "Insufficient ETH"
-            );
-            pool.lockedEth += collateralNeeded;
-        } else {
-            // Puts need USDC collateral: strike * amount / ETH_PRICE
-            collateralNeeded =
-                strike.multiplyDecimal(amount).divideDecimal(ETH_PRICE) /
-                1e12; // Convert to USDC decimals
-            require(
-                pool.totalUsdc - pool.lockedUsdc >= collateralNeeded,
-                "Insufficient USDC"
-            );
-            pool.lockedUsdc += collateralNeeded;
-        }
-
-        // Update exposure tracking
-        netExposureByStrike[strike] += int256(amount);
-
-        // Add premium to pool
-        pool.totalEth += totalPremium;
-        pool.accumulatedFees += totalPremium / 100; // 1% fee
-
-        // Refund excess
-        if (msg.value > totalPremium) {
-            payable(msg.sender).transfer(msg.value - totalPremium);
-        }
-
-        // Mint option NFT
-        tokenId = nextTokenId++;
-        _mint(msg.sender, tokenId);
-
-        options[tokenId] = Option({
-            strike: strike,
-            amount: amount,
-            isCall: isCall,
-            premium: totalPremium,
-            collateralLocked: collateralNeeded
-        });
-
-        emit OptionPurchased(
-            msg.sender,
-            tokenId,
-            strike,
-            isCall,
-            amount,
-            totalPremium
-        );
-    }
 
     /**
      * @notice Exercise option at expiry
@@ -408,5 +269,194 @@ contract OptionsAMM is ERC721, ReentrancyGuard {
             DecimalMath.UNIT + spread
         );
         return (totalPremium, spread);
+    }
+
+    // ============ ADMIN FUNCTIONS ============
+
+    /**
+     * @notice Update SVI parameters (admin only)
+     * @param newParams New SVI parameters
+     */
+    function updateSVIParams(SVIPricing.SVIParams calldata newParams) external onlyOwner {
+        sviParams = newParams;
+    }
+
+    /**
+     * @notice Emergency pause (admin only)
+     */
+    function pause() external onlyOwner {
+        _pause();
+    }
+
+    /**
+     * @notice Unpause (admin only)
+     */
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    /**
+     * @notice Withdraw accumulated fees (admin only)
+     */
+    function withdrawFees() external onlyOwner {
+        uint256 fees = pool.accumulatedFees;
+        pool.accumulatedFees = 0;
+        payable(owner()).transfer(fees);
+    }
+
+    // ============ PAUSABLE OVERRIDES ============
+
+    /**
+     * @notice Add liquidity with pause check
+     */
+    function addLiquidity(uint256 usdcAmount) external payable nonReentrant whenNotPaused {
+        _addLiquidity(usdcAmount);
+    }
+
+    /**
+     * @notice Buy option with pause check
+     */
+    function buyOption(
+        uint256 strike,
+        uint256 amount,
+        bool isCall,
+        uint256 maxPremium
+    ) external payable nonReentrant whenNotPaused returns (uint256 tokenId) {
+        return _buyOption(strike, amount, isCall, maxPremium);
+    }
+
+    // ============ INTERNAL FUNCTIONS ============
+
+    function _addLiquidity(uint256 usdcAmount) internal {
+        require(msg.value > 0 && usdcAmount > 0, "Zero amounts");
+
+        // Convert USDC to 18 decimals for calculations
+        uint256 usdcAmount18 = usdcAmount * 1e12;
+
+        // Check ratio: msg.value * ETH_PRICE should approximately equal usdcAmount18
+        uint256 ethValueInUsd = msg.value.multiplyDecimal(ETH_PRICE);
+        require(
+            ethValueInUsd >= usdcAmount18.multiplyDecimal(99e16) && // 99%
+                ethValueInUsd <= usdcAmount18.multiplyDecimal(101e16), // 101%
+            "Invalid ratio"
+        );
+
+        // Transfer USDC
+        USDC.transferFrom(msg.sender, address(this), usdcAmount);
+
+        // Calculate shares
+        uint256 shares;
+        if (pool.totalShares == 0) {
+            // Initial deposit: shares = geometric mean of deposits
+            shares = DecimalMath.sqrt(msg.value.multiplyDecimal(usdcAmount18));
+        } else {
+            // Subsequent deposits: proportional to total value
+            uint256 totalValueBefore = _getPoolValue();
+            shares = (msg.value.multiplyDecimal(ETH_PRICE) + usdcAmount18)
+                .multiplyDecimal(pool.totalShares)
+                .divideDecimal(totalValueBefore);
+        }
+
+        // Update state
+        pool.totalEth += msg.value;
+        pool.totalUsdc += usdcAmount;
+        pool.totalShares += shares;
+
+        lpPositions[msg.sender].shares += shares;
+        lpPositions[msg.sender].initialEth += msg.value;
+        lpPositions[msg.sender].initialUsdc += usdcAmount;
+        lpPositions[msg.sender].depositTimestamp = block.timestamp;
+
+        emit LiquidityAdded(msg.sender, msg.value, usdcAmount, shares);
+    }
+
+    function _buyOption(
+        uint256 strike,
+        uint256 amount,
+        bool isCall,
+        uint256 maxPremium
+    ) internal returns (uint256 tokenId) {
+        require(block.timestamp < EXPIRY, "Expired");
+        require(strike > 0 && amount > 0, "Invalid params");
+        require(amount >= 0.001e18, "Minimum 0.001 ETH");
+
+        // Calculate base premium using SVI model
+        uint256 basePremium = SVIPricing.calculatePremium(
+            ETH_PRICE,
+            strike,
+            EXPIRY,
+            sviParams,
+            isCall,
+            amount
+        );
+
+        // Calculate dynamic spread
+        uint256 spread = SVIPricing.calculateDynamicSpread(
+            _getPoolValue(),
+            _getAvailableValue(),
+            netExposureByStrike[strike]
+        );
+
+        // Total premium with spread
+        uint256 totalPremium = basePremium.multiplyDecimal(
+            DecimalMath.UNIT + spread
+        );
+        require(totalPremium <= maxPremium, "Exceeds max premium");
+        require(msg.value >= totalPremium, "Insufficient payment");
+
+        // Calculate and lock collateral
+        uint256 collateralNeeded;
+        if (isCall) {
+            // Calls need ETH collateral
+            collateralNeeded = amount;
+            require(
+                pool.totalEth - pool.lockedEth >= collateralNeeded,
+                "Insufficient ETH"
+            );
+            pool.lockedEth += collateralNeeded;
+        } else {
+            // Puts need USDC collateral: strike * amount / ETH_PRICE
+            collateralNeeded =
+                strike.multiplyDecimal(amount).divideDecimal(ETH_PRICE) /
+                1e12; // Convert to USDC decimals
+            require(
+                pool.totalUsdc - pool.lockedUsdc >= collateralNeeded,
+                "Insufficient USDC"
+            );
+            pool.lockedUsdc += collateralNeeded;
+        }
+
+        // Update exposure tracking
+        netExposureByStrike[strike] += int256(amount);
+
+        // Add premium to pool
+        pool.totalEth += totalPremium;
+        pool.accumulatedFees += totalPremium / 100; // 1% fee
+
+        // Refund excess
+        if (msg.value > totalPremium) {
+            payable(msg.sender).transfer(msg.value - totalPremium);
+        }
+
+        // Mint option NFT
+        tokenId = nextTokenId++;
+        _mint(msg.sender, tokenId);
+
+        options[tokenId] = Option({
+            strike: strike,
+            amount: amount,
+            isCall: isCall,
+            premium: totalPremium,
+            collateralLocked: collateralNeeded
+        });
+
+        emit OptionPurchased(
+            msg.sender,
+            tokenId,
+            strike,
+            isCall,
+            amount,
+            totalPremium
+        );
     }
 }

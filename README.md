@@ -1,20 +1,25 @@
 # Moneyness
 
-A decentralized Automated Market Maker (AMM) for Ethereum options trading that solves crypto options market liquidity problems through advanced pricing models and DeFi principles.
+A fully functional decentralized Automated Market Maker (AMM) for Bitcoin options trading on Base, solving crypto options market liquidity problems through gas-optimized pricing and oracle-free design.
 
 ## Overview
 
-Moneyness enables permissionless options trading on Ethereum by implementing an AMM where liquidity providers deposit ETH and USDC to facilitate European-style call and put options. The protocol uses Stochastic Volatility Inspired (SVI) pricing models with Monte Carlo simulation for accurate option valuation.
+Moneyness enables permissionless Bitcoin options trading where liquidity providers (LPs) deposit WETH and USDC to write covered calls and cash-secured puts. Traders buy European-style options directly from the pool. The protocol uses pre-computed volatility lookup tables and simplified Black-Scholes pricing for gas efficiency.
 
-**For detailed project information, roadmap, and market analysis, see: [SpurHacks - Moneyness.pdf](SpurHacks%20-%20Moneyness.pdf)**
+**Key Innovation**: No oracles required. All pricing logic runs entirely on-chain using fixed-point arithmetic and pre-computed volatility surfaces.
+
+**For detailed project information, see: [Moneyness - PD.pdf](Moneyness%20-%20PD.pdf)**
 
 ## Key Features
 
-- **Decentralized Options AMM**: Trade options without complex order books
-- **Advanced Pricing**: SVI model with volatility smiles and dynamic spreads
-- **Yield Generation**: LPs earn premiums through delta hedging strategies
-- **ERC721 Option NFTs**: Each position represented as a transferable NFT
-- **Permissionless Access**: Hedge/speculate on any strike price
+- **Fully On-Chain**: No oracle dependencies - uses hardcoded BTC price ($120k) for PoC
+- **Gas-Optimized Pricing**: Simplified Black-Scholes with polynomial approximations (no ln/exp)
+- **Pre-Computed Volatility**: Lookup table replaces expensive on-chain SVI calculations
+- **LP Profitability**: 2-3x higher volatility + dynamic fee multiplier based on utilization
+- **Fixed-Point Math**: 18-decimal precision throughout (accounts for Solidity limitations)
+- **Covered Calls**: LPs deposit WETH, traders buy call options
+- **Cash-Secured Puts**: LPs deposit USDC, traders buy put options
+- **Utilization Caps**: Maximum 98% utilization to protect LP solvency
 
 
 
@@ -22,8 +27,12 @@ Moneyness enables permissionless options trading on Ethereum by implementing an 
 
 - **Solidity ^0.8.19**: Smart contract development
 - **Foundry**: Testing and deployment framework
-- **OpenZeppelin**: ERC721 and security modules
-- **Custom Libraries**: Decimal math, SVI pricing, Black-Scholes reference
+- **OpenZeppelin**: SafeERC20, ReentrancyGuard, Ownable
+- **Custom Libraries**:
+  - `DecimalMath.sol`: Fixed-point arithmetic (18 decimals)
+  - `SignedDecimalMath.sol`: Signed decimal operations
+  - `SimplifiedBS.sol`: Gas-optimized Black-Scholes
+  - `VolatilityOracle.sol`: Pre-computed volatility lookup + dynamic fees
 
 ## Quick Start
 
@@ -44,23 +53,23 @@ forge build
 1. **Set Environment Variables:**
 ```bash
 export PRIVATE_KEY=your_private_key
-export RPC_URL=https://sepolia.base.org  # or your preferred network
-export USDC_ADDRESS=0x036CbD53842c5426634e7929541eC2318f3dCF7e  # Base Sepolia USDC
+export BASE_SEPOLIA_RPC=https://sepolia.base.org
 ```
 
 2. **Deploy Contracts:**
 ```bash
-# Deploy to Base Sepolia
-forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify
+# Deploy to Base Sepolia (deploys MockERC20 WETH/USDC + MoneynessAMM)
+forge script script/Deploy.s.sol --rpc-url $BASE_SEPOLIA_RPC --broadcast --verify
 
 # For local testing
 anvil
 forge script script/Deploy.s.sol --rpc-url http://localhost:8545 --broadcast
 ```
 
-3. **Verify Deployment:**
+3. **Interact with Deployed Contracts:**
 ```bash
-forge script script/Deploy.s.sol --rpc-url $RPC_URL --verify
+# The script outputs WETH, USDC, and AMM addresses
+# Example: Mint test tokens, approve AMM, deposit liquidity
 ```
 
 ### Testing
@@ -72,44 +81,79 @@ forge test
 forge test --gas-report
 
 # Run specific test
-forge test --match-test testAddLiquidity
+forge test --match-test test_LPDeposit
+forge test --match-test test_BuyCallOption
 ```
 
 ### Usage Examples
 
-**Add Liquidity:**
+**LP Deposits Liquidity:**
 ```solidity
-amm.addLiquidity{value: 1 ether}(2500e6); // 1 ETH + 2500 USDC
+// Approve WETH and USDC first
+weth.approve(address(amm), 10e18);
+usdc.approve(address(amm), 100_000e6);
+
+// Deposit 10 WETH + $100k USDC
+amm.depositLiquidity(10e18, 100_000e6);
 ```
 
-**Buy Option:**
+**Trader Buys Call Option:**
 ```solidity
-(uint256 premium,) = amm.getQuote(3000e6, 1e18, true); // $3000 strike, 1 ETH amount, call
-amm.buyOption{value: premium}(3000e6, 1e18, true, premium);
+// Get premium quote for ATM call: $120k strike, 1 BTC notional
+uint256 premium = amm.quotePremium(120_000e18, true, 1e18);
+
+// Approve USDC for premium
+usdc.approve(address(amm), premium);
+
+// Buy option
+uint256 optionId = amm.buyOption(
+    120_000e18,  // strike
+    true,        // isCall
+    1e18,        // amount (1 BTC)
+    premium      // maxPremium (slippage protection)
+);
 ```
 
-**Exercise Option:**
+**Settle Option at Expiry:**
 ```solidity
-amm.exerciseOption(tokenId);
+// At expiry, anyone can settle with final BTC price
+amm.settleOption(optionId, 130_000e18); // Settle at $130k (ITM)
+// Trader receives intrinsic value, LP keeps premium if OTM
+```
+
+**LP Withdraws:**
+```solidity
+uint256 shares = amm.lpShares(msg.sender);
+amm.withdrawLiquidity(shares); // Withdraw proportional WETH/USDC
 ```
 
 ## Architecture
 
 ### Core Contracts
-- `OptionsAMM.sol`: Main AMM contract for liquidity and options trading
-- `USDC.sol`: Mock USDC for testing
+- **`MoneynessAMM.sol`**: Main AMM contract for Bitcoin options
+  - LP deposit/withdraw with proportional shares
+  - Option buying with dynamic premium calculation
+  - Settlement at expiry with intrinsic value payouts
+  - Utilization tracking and caps
 
 ### Libraries
-- `DecimalMath.sol`: Fixed-point arithmetic
-- `SignedDecimalMath.sol`: Signed decimal operations
-- `SVIPricing.sol`: SVI model implementation
-- `BlackScholes.sol`: Reference implementation
+- **`DecimalMath.sol`**: Fixed-point arithmetic (18 decimals)
+- **`SignedDecimalMath.sol`**: Signed decimal operations for d1/d2 calculations
+- **`SimplifiedBS.sol`**: Gas-optimized Black-Scholes
+  - Polynomial approximations for normal CDF
+  - No ln/exp operations (gas efficient)
+- **`VolatilityOracle.sol`**: Pre-computed volatility + dynamic fees
+  - Moneyness-based volatility lookup (volatility smile)
+  - Dynamic fee multiplier based on utilization
 
 ### Configuration
-- **Underlying**: ETH
-- **Strike Asset**: USDC
-- **Pricing**: SVI model with Monte Carlo simulation
-- **Options**: European calls/puts as ERC721 NFTs
+- **Underlying**: Bitcoin (BTC) priced in USD
+- **Collateral**: WETH (calls) and USDC (puts)
+- **Spot Price**: Hardcoded $120,000 (replace with oracle in production)
+- **Pricing**: Simplified Black-Scholes with pre-computed volatility
+- **Options**: European calls/puts, settled at expiry
+- **Expiry**: Configurable (default 30 days)
+- **Max Utilization**: 98%
 
 ## Contributing
 
@@ -126,18 +170,22 @@ amm.exerciseOption(tokenId);
 
 ## Security
 
-⚠️ **This codebase has not been audited. Use at your own risk in production environments.**
+⚠️ **This codebase is a Proof of Concept and has NOT been audited. Use at your own risk in production environments.**
 
 ### Known Limitations
-- Hardcoded ETH price (use oracle in production)
-- Fixed expiry date (should be configurable)
-- Limited to ETH underlying asset
+- Hardcoded BTC price ($120k) - **MUST use Chainlink oracle in production**
+- Pre-computed volatility table - not adaptive to market conditions
+- Single expiry per deployment - should support multiple expiries
+- Limited to BTC/WETH/USDC - multi-asset support needed
+- Settlement requires manual price input - should use oracle
 
-### Recommendations
-- Implement price oracles (Chainlink)
-- Add circuit breakers
-- Multi-asset support
-- Governance for parameter updates
+### Production Recommendations
+- **Integrate Chainlink BTC/USD oracle** for real-time pricing
+- **Adaptive volatility** based on recent market data
+- **Multiple expiry dates** for different option tenors
+- **Circuit breakers** for extreme market conditions
+- **Governance** for volatility parameters and fee adjustments
+- **Full audit** before mainnet deployment
 
 ## License
 
